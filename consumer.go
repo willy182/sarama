@@ -467,7 +467,10 @@ func (child *partitionConsumer) sendError(err error) {
 	}
 
 	if child.conf.Consumer.Return.Errors {
-		child.errors <- cErr
+		select {
+		case child.errors <- cErr:
+		case <-child.dying:
+		}
 	} else {
 		Logger.Println(cErr)
 	}

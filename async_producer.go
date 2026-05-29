@@ -1621,6 +1621,11 @@ func (p *asyncProducer) shutdown() {
 
 	p.inFlight.Wait()
 
+	// Close retries before input so the retryHandler stops before
+	// we close the input channel (prevents send-on-closed-channel panic).
+	close(p.retries)
+	close(p.input)
+
 	err := p.client.Close()
 	if err != nil {
 		Logger.Println("producer/shutdown failed to close the embedded client:", err)
@@ -1628,8 +1633,6 @@ func (p *asyncProducer) shutdown() {
 
 	p.muter.close()
 
-	close(p.input)
-	close(p.retries)
 	close(p.errors)
 	close(p.successes)
 
@@ -1679,11 +1682,19 @@ func (p *asyncProducer) returnError(msg *ProducerMessage, err error) {
 	msg.clear()
 	pErr := &ProducerError{Msg: msg, Err: err}
 	if p.conf.Producer.Return.Errors {
-		p.errors <- pErr
+		safeSend(p.errors, pErr)
 	} else {
 		Logger.Println(pErr)
 	}
 	p.inFlight.Done()
+}
+
+// safeSend sends a value on a channel, recovering from a panic if the channel is closed.
+// This prevents races during shutdown where the cascade triggered
+// by close(p.input) may still deliver messages after p.errors/p.successes are closed.
+func safeSend[T any](ch chan T, val T) {
+	defer func() { recover() }()
+	ch <- val
 }
 
 func (p *asyncProducer) returnErrors(batch []*ProducerMessage, err error) {
@@ -1696,7 +1707,7 @@ func (p *asyncProducer) returnSuccesses(batch []*ProducerMessage) {
 	for _, msg := range batch {
 		if p.conf.Producer.Return.Successes {
 			msg.clear()
-			p.successes <- msg
+			safeSend(p.successes, msg)
 		}
 		p.inFlight.Done()
 	}
